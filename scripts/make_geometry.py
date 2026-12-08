@@ -356,6 +356,8 @@ def main():
     copper_p = polys(copper_mask, eps_mm=0.02, round_r=0.02, passes=2, lam=0.25, min_mm2=0.15, **kw)
     gold_p = polys(masks["gold"], eps_mm=0.012, round_r=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
     white_p = polys(masks["white"], eps_mm=0.015, round_r=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
+    # navy（挖铜区）单独导出：白阻焊方案需要把它并入开窗数组做「裸基材米黄」
+    navy_p = polys(masks["navy"], eps_mm=0.015, round_r=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
     print("多边形数量: 板框 %d / 铜 %d / 金 %d / 白 %d" % (
         len(board_p), len(copper_p), len(gold_p), len(white_p)))
 
@@ -368,6 +370,7 @@ def main():
 
     json.dump({"board": [p.tolist() for p in board_p], "copper": [p.tolist() for p in copper_p],
                "gold": [p.tolist() for p in gold_p], "white": [p.tolist() for p in white_p],
+               "navy": [p.tolist() for p in navy_p],
                "meta": {"src": a.src, "mm_per_px": scale, "height_mm": a.height,
                         "two_blue": a.two_blue, "palette": {k: [int(x) for x in v] for k, v in pal.items()}}},
               open(os.path.join(a.out, "polys.json"), "w"), default=float)
