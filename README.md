@@ -4,6 +4,8 @@
 >
 > 过程中**配色和尺寸由用户自己选**：AI 出 2~3 套配色方案真彩预览图，用户看图挑；尺寸按 60 / 75 / 90mm 三档由用户定。
 
+> ⚠️ **这是 Skill，不是普通脚本仓库。** 必须先把它复制进客户端的 skills 目录并重启客户端，AI 才会识别并自动触发；只克隆不装，这些脚本没有任何 AI 会用。装法见下方「[装成 Skill（第一步，必做）](#装成-skill第一步必做)」。
+
 ---
 
 ## 能实现什么效果
@@ -34,9 +36,37 @@
 ② 重绘  （可选）AI 用图生模型把原图重绘成四色平涂图（SKILL.md §7 提示词方法论）
 ③ 几何  make_geometry.py          → polys.json + preview.png 成品模拟（发用户确认）
 ④ 推板  push_cli.py               → 官方 CLI 写进嘉立创 EDA（板框+铜+开窗+丝印）
-⑤ 自检  DRC 必须 0 条 + 截图回传核对 + 面积对账
+⑤ 自检  probe_fills.py 层内数量/面积对账 + 截图回传核对（DRC 仅参考）
 ⑥ 下单  导出 Gerber → 嘉立创下单（用户自行操作）
 ```
+
+---
+
+## 装成 Skill（第一步，必做）
+
+> ⚠️ **本仓库是一个 Skill，不是普通脚本项目。** 只 `git clone`、只读代码，AI 助手是看不见它的；必须把整个目录复制进客户端的 skills 目录，`SKILL.md` 才会被识别成技能，用户说"把这张图做成艺术板 / 装饰板 / 异形板"时才会自动触发。**不装 = 这些脚本没有任何 AI 会主动去用。**
+
+**豆包客户端**（Windows）：
+
+```powershell
+$src = "C:\Users\<用户名>\Doubao\chats\...\pcb-art-board"      # 你克隆的位置
+$dst = "C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\pcb-art-board"
+Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+```
+
+**装完这样验证**（三步都过才算装好，缺一步 AI 就用不上）：
+
+1. `$dst\SKILL.md` 存在；`$dst\references` 有 273 个文件；`$dst\scripts` 里 `probe_fills.py`、`push_cli.py`、`make_geometry.py` 都在
+2. 重启豆包客户端（技能列表在启动时扫描，不重启不会出现）
+3. 客户端技能列表里出现 `pcb-art-board`，描述以"设计并落地艺术 PCB"开头
+
+**更新仓库之后要重新复制一次**（skills 目录里的是副本，不是软链）：
+
+```powershell
+Copy-Item -LiteralPath $src\* -Destination $dst -Recurse -Force
+```
+
+其它客户端（Claude Code / Codex / 通用 harness）的挂载方式见下方「支持的 AI 客户端」。
 
 ---
 
@@ -48,6 +78,8 @@
 python --version          # 需要 3.9+
 pip install opencv-python numpy pillow shapely   # shapely 用于亚像素圆滑（缺失时自动降级，但强烈建议装）
 ```
+
+> `opencv-python-headless` 也能用（脚本只做文件级图像处理，不调用 `imshow/namedWindow`）；Pillow 用于预览图写出，shapely 用于亚像素圆滑。
 
 ### 2. 嘉立创 EDA 专业版（必需，图形界面软件）
 
@@ -61,8 +93,8 @@ $exe = "C:\Users\<用户名>\AppData\Local\Programs\lceda-pro\lceda-pro.exe"
 
 ### 3. EDA 会话必须满足两条（否则 CLI 写不进图元）
 
-1. 会话是**用户可见窗口**：`session list` 里找 `status:alive` 且 `headless:false`、`origin:user` 的那条（用户手动打开嘉立创 EDA 即可）
-2. **PCB 文档已激活**（EDA 里打开工程并点进 PCB 页签）
+1. 会话是**用户可见窗口**：`session list` 里找 `status:alive` 且 `headless:false` 的那条。`origin:"user"` 是用户手动开的；`origin:"cli"` 是 `lceda-pro open` 拉起的，**同样能写图元**——没有会话时 `push_cli.py` 会自动拉起（`--no-auto-open` 可关）
+2. **PCB 文档已激活**（EDA 里打开工程并点进 PCB 页签）；没有工程就加 `--new-project "板子名"` 让脚本自己建
 
 > 踩坑记录：`--headless` 会话里同样的代码读接口正常、写图元报 `primitiveId undefined`，容易被误判成"CLI 不能画图"。真实原因只是会话不可见。
 
@@ -90,23 +122,13 @@ return { id: f.getState_PrimitiveId() };
 
 ---
 
-## 安装成 Skill（让 AI 助手挂载使用）
-
-**豆包客户端**：把整个仓库目录复制为：
-
-```
-C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\pcb-art-board\
-```
-
-复制后 `SKILL.md` 会被豆包识别为可用技能；用户说"把这张图做成电路板/艺术板"即触发。
-
 ## 支持的 AI 客户端（不只豆包）
 
 仓库与客户端无关：`scripts/` 是纯 Python 脚本，写板走嘉立创官方 CLI，**任何能读文件 + 跑命令行的 AI 都能用它**。`SKILL.md` 是通用 skill 格式（frontmatter + 工作说明书），`README.md` 的"给陌生 AI 的执行约定"就是为任何客户端写的。
 
 | 客户端 | 挂载方式 |
 |---|---|
-| 豆包 / WorkBuddy 等 skill 型客户端 | 把仓库复制到该客户端的 skills 目录（豆包路径见上；WorkBuddy 按其 skill 目录规则），SKILL.md 会被自动识别 |
+| 豆包 / WorkBuddy 等 skill 型客户端 | 把仓库复制到该客户端的 skills 目录（豆包路径见上方「装成 Skill」；WorkBuddy 按其 skill 目录规则），SKILL.md 会被自动识别 |
 | Claude Code | `cp -r pcb-art-board ~/.claude/skills/`，或直接把仓库地址贴给 Claude 让它克隆后读 README |
 | Codex / 其它支持 SKILL.md 的客户端 | 克隆仓库，AI 读 `README.md` + `SKILL.md` 后按"快速开始"三条命令执行 |
 | deepseek harness / 通用 harness | 把 `SKILL.md` 全文作为系统提示词/说明书喂给 agent，`scripts/` 里的 Python 脚本直接在装了 Python 的机器上运行 |
@@ -118,6 +140,7 @@ C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\w
 |---|---|---|
 | 测色 / 重绘 / 几何 / 预览（`palette_probe.py`、`make_geometry.py`） | ✅ 完全可用 | 纯 Python，跨平台 |
 | 写板进 EDA（`push_cli.py`） | ⚠️ 需要 Windows | 嘉立创 EDA 专业版的官方 CLI 目前只有 Windows 桌面客户端 |
+| 写板后复核（`probe_fills.py`） | ⚠️ 需要 Windows | 同样依赖 EDA 官方 CLI；离线部分（polys.json 面积）不受限 |
 
 mac / Linux 用户写板的三条路：
 
@@ -129,7 +152,7 @@ mac / Linux 用户写板的三条路：
 
 ---
 
-## 快速开始（三条命令）
+## 快速开始（四条命令）
 
 ```powershell
 # ① 测主色（任何色值都从这里实测，不猜、不沿用上一张图的值）
@@ -139,8 +162,11 @@ python scripts/palette_probe.py --src 你的图.png
 python scripts/make_geometry.py --src 你的图.png --out out --height 90 `
   --colors "gold:#B38E5D,navy:#243053,lblue:#75A1CE,white:#FFFFFF"
 
-# ③ 写进嘉立创 EDA（先确认 EDA 可见会话 + PCB 已激活）
+# ③ 写进嘉立创 EDA（先确认 EDA 可见会话 + PCB 已激活；没有会话会自动拉起）
 python scripts/push_cli.py --json out/polys.json --snap out/eda_snap.png
+
+# ④ 复核（只读不改板子：层内数量 + 面积对账）
+python scripts/probe_fills.py --json out/polys.json
 ```
 
 产物：`out/polys.json`（板框+三色多边形，mm）、`out/preview.png`（成品模拟，**这一步就该发用户确认**）、`out/compare.png`（原图|模拟并排）、`out/eda_snap.png`（EDA 写板后截图）。
@@ -164,6 +190,7 @@ python scripts/push_cli.py --json out/polys.json --snap out/eda_snap.png
     ├── make_geometry.py   # 图 → polys.json + preview + compare（离线，不碰 EDA）
     ├── palette_probe.py   # 量源图真实主色（离线）
     ├── push_cli.py        # polys.json → 官方 CLI 写板（唯一主通道）
+    ├── probe_fills.py     # 写板后复核：层内数量 / 环数 / 面积对账（只读）
     ├── preview.py         # 线稿贴纸专用预览（满彩图勿用，深蓝会被误当墨线）
     ├── make_lineart.py    # 线描图（单色描边）模式
     ├── push_to_eda.py     # 旧插件桥（备用，弃用为主）
@@ -178,19 +205,22 @@ python scripts/push_cli.py --json out/polys.json --snap out/eda_snap.png
 
 ```
 这是我的开源项目，请先按它的说明把环境准备好：
-1. 克隆 https://github.com/hdykyyy/pcb-art-board
+1. 把它装成 skill（关键一步）：克隆 https://github.com/hdykyyy/pcb-art-board 后，
+   整个目录复制到客户端的 skills 目录（豆包是 ...\.doubao\agent_mode\workspace\.user_skills\pcb-art-board\），
+   然后重启客户端，确认技能列表里出现 pcb-art-board；不装的话你无法自动触发这个技能。
 2. 完整读 README.md 和 SKILL.md，先做"环境自检"四步（Python 依赖、嘉立创 EDA 版本、可见会话、最小样例）
 3. 嘉立创 EDA 专业版我已打开并保持窗口可见
 4. 我发图之后，按 SKILL.md 流程做：测色 → 重绘 → 出 2~3 套配色方案给我挑，尺寸报长和宽，我确认后再写板
 ```
 
-两个关键前提：①嘉立创 EDA 专业版已打开（AI 代替不了 GUI 会话）；②网络能访问 GitHub。
+三个前提：①仓库**装进 skills 目录并重启客户端**，否则 AI 不会自动用这些脚本；②嘉立创 EDA 专业版可用（`lceda-pro open` 能自动拉起可见窗口）；③网络能访问 GitHub。
 
-1. **先完整读 `SKILL.md`**，特别是 §0 铁律、§0.5 快速开始、§2 七步流程、§4 失败模式、§7 提示词方法论，不要凭 README 就开始写板。
-2. **按"环境自检"四步走完再动手**：Python 依赖 → EDA 版本 → 可见会话 → 最小样例跑通。
-3. **每个阶段产物发用户确认**：配色方案（每套一张真彩图）、成品模拟 preview.png、写板后截图，用户说 OK 才进下一步。
-4. **验证靠数据不靠眼睛**：面积对账 >95%、DRC 0 条、双面层数对称，三项全过才算完成。
-5. **色值永远从源图实测**（palette_probe），换图必须重测，禁止沿用上一张板的值。
+1. **先确认它已经装成 skill**：仓库必须被复制进客户端 skills 目录并重启客户端，`SKILL.md` 才会被识别；只克隆不装，第 2~5 条的流程没有任何 AI 会主动执行。
+2. **先完整读 `SKILL.md`**，特别是 §0 铁律、§0.5 快速开始、§2 七步流程、§4 失败模式、§7 提示词方法论，不要凭 README 就开始写板。
+3. **按"环境自检"四步走完再动手**：Python 依赖 → EDA 版本 → 可见会话 → 最小样例跑通。
+4. **每个阶段产物发用户确认**：配色方案（每套一张真彩图）、成品模拟 preview.png、写板后截图，用户说 OK 才进下一步。
+5. **验证靠数据不靠眼睛**：`probe_fills.py --json out/polys.json` 判据通过（层分布、数量、面积；合并填充按脚本说明跳过面积）、DRC 仅参考、双面层数对称。
+6. **色值永远从源图实测**（palette_probe），换图必须重测，禁止沿用上一张板的值。
 
 ## 开源许可
 

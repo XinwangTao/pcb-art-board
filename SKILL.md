@@ -23,6 +23,8 @@ description: 设计并落地艺术 PCB（装饰板、异形板、双面板、带
 本 skill 自带可执行脚本，**图 → 板的全过程只有两步**，不用重写任何几何代码。
 
 > ⚠️ 下文命令里的 `scripts/` 一律指**本 skill 目录下的** `scripts/`。执行前先拼出该目录的绝对路径，不要依赖当前工作目录（新会话的 cwd 通常是用户项目目录，不是 skill 目录）。
+>
+> ⚠️ 本仓库是 Skill：必须先装进客户端 skills 目录并重启客户端（豆包见 README「装成 Skill」），否则不会被识别、不会自动触发。装好后的自检顺序见 README「环境要求与自检」四步。
 
 ```
 pcb-art-board/
@@ -36,6 +38,7 @@ pcb-art-board/
     ├── make_geometry.py   图 → polys.json + preview.png + compare.png（离线，不开 EDA）
     ├── palette_probe.py   量源图真实主色，供手填 --colors（离线）
     ├── push_cli.py        polys.json → EDA 板（走官方 CLI，不开扩展、不开桥）★主用
+    ├── probe_fills.py     写板后复核：层内数量 / 环数 / 面积对账（只读，不改板）
     ├── push_to_eda.py     旧通道，走本地 HTTP 桥，仅在 CLI 不可用时备用
     └── bridge-server.mjs   桥服务器备用件（依赖 ws，配合 Run API Gateway 扩展）
 ```
@@ -77,7 +80,8 @@ python scripts/push_cli.py --json out/polys.json --snap out/eda_snap.png
 1. 看 `preview.png`：像不像（AI 判不准就发用户，§5）。
 2. 看终端面积对账：铜/金/白都应 >95%；双面时背面三项必须与正面**逐项相等**。
 3. 看 `eda_snap.png`：图案是否完整、有没有整片串色（串色=孔绕向反了，§3.3）；双面时正反层应严格重合，若背面整圈偏出板框就是被镜像了（§2.4）。
-4. `probe_fills.py` 复核层内数量与净面积：单面 `{"1":1,"3":1,"5":n}`，双面 `{"1":1,"2":1,"3":1,"4":1,"5":n,"6":n}`。
+4. `python scripts/probe_fills.py --json out/polys.json`（双面加 `--both`）复核层内数量与面积：单面只该出现 `{1,3,5}`、双面 `{1..6}`；数量对上 `ceil(该层多边形数 / merge)`；未合并层的可读面积应与 polys.json 差 <5%。
+   ⚠️ **合并写入（merge>1）的填充读回面积必然偏小**：`getState_ComplexPolygon().getSource()` 只返回复杂多边形的第一个环，`discretize()` 报 `Not implemented`、`pcb_MathPolygon.splitPolygon()` 返回空数组（2026-12-08 在 4.1.126 实测）。脚本会自动识别"该层填充数 < 多边形数"并标注面积不可直接对账，此时只认层分布与数量，别把偏小当成写坏了。
 
 ---
 
@@ -650,6 +654,8 @@ tasks = ([(1, src(p)) for p in D["copper"]]   + [(3, src(p)) for p in D["white"]
 37. **把 EDA 画布分层截图当成品观感发给用户** → 画布是红铜/黄丝印/橙开窗/紫板框的分层色，用户会按它理解成品（本次用户指着 EDA 截图说"白色金色米黄之间漏蓝"）。给用户看观感一律用离线真彩模拟图；EDA 截图只用于自检（分层、DRC、形状）。
 38. **三套配色挤一张拼图让用户选** → 用户原话"你直接这样说让我选，我肯定选不好，把三个图片分别发给我"。配色方案每套单独一张真彩预览图逐张发，尺寸用文字列档位即可；并排图只做自检。
 39. **查 API 前不翻自带 references/** → 官方文档库 273 个文件就在 skill 目录里（`references/`），`getGerberFile`/`openOrderPage` 这类增量能力文档都有，先 Read 再动，别靠 `doc api` 现搜（§3.8.6、§12）。
+40. **把 probe_fills 读回的面积偏小当成写坏了** → 合并写入的填充（merge>1，默认 15）读回只有首环面积，铜层常见偏差 -20%、开窗层 -50%。判据看层分布与数量，面积只在未合并层（`--merge 1`）严格对账；`probe_fills.py` 已内置识别与说明（§0.5 自检第 4 条）。
+41. **改仓库里引用了不存在的脚本** → 本次 SKILL 曾让跑 `scripts/probe_fills.py` 而仓库里没有它，按字面执行直接报文件不存在。写文档里出现的每条命令，落地前跑一遍确认脚本真在。
 
 ---
 
