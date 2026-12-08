@@ -46,6 +46,8 @@ def parse_args():
     p.add_argument("--colors", default=None, help="手动指定四色，如 gold:#B38E5D,navy:#243053,lblue:#75A1CE,white:#FFFFFF")
     p.add_argument("--single-blue", dest="two_blue", action="store_false",
                    help="单蓝模式：铜=整个剪影，不做明暗两档（最干净，无细缝）")
+    p.add_argument("--speck", default="auto", choices=["auto", "keep", "off"],
+                   help="小色块清理策略：auto=按细节密度自适应（细节层豁免），keep=全保留，off=老行为按默认阈值全清")
     p.add_argument("--ppm", type=float, default=12.0, help="预览分辨率 px/mm")
     return p.parse_args()
 
@@ -141,26 +143,77 @@ def subject_mask(img):
     return subj | ((inv == 1) & (t != 2)).astype(np.uint8)
 
 
-def merge_specks(cls, subj, scale, min_area_mm2=0.02, keep_diag_mm=1.0):
+def speck_detail_flags(cls, subj, scale, min_area_mm2=0.02, keep_diag_mm=1.0):
+    """每层判定是否为「细节层」：按聚集度区分细节装饰与噪点。
+
+    会触发清理的小块（面积<min_area 且对角<keep_diag）里，
+    「1mm 半径内有同类同伴」的视为有意细节（星尘、珠链、碎金是成簇的），
+    孤立散点视为噪点。有同伴的小块面积占比 >=0.02% 即细节层。
+    面积/数量占比都不行：大色块图上撒几十个噪点数量占比照样很高，
+    成簇细节的面积占比又往往 <0.05%，只有聚集度能把两者分开。
+    """
+    flags = {}
+    for role in ROLES:
+        i = ROLES.index(role) + 1
+        m = ((cls == i) & (subj == 1)).astype(np.uint8)
+        n, lb, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        small = []
+        for k in range(1, n):
+            a = st[k, cv2.CC_STAT_AREA]
+            if a * scale * scale >= min_area_mm2:
+                continue
+            w, h = st[k, cv2.CC_STAT_WIDTH], st[k, cv2.CC_STAT_HEIGHT]
+            if math.hypot(w, h) * scale >= keep_diag_mm:
+                continue
+            small.append((st[k, cv2.CC_STAT_LEFT] + w / 2.0,
+                          st[k, cv2.CC_STAT_TOP] + h / 2.0, float(a)))
+        if len(small) < 3:
+            flags[role] = False
+            continue
+        pts = np.array([[s[0], s[1]] for s in small])
+        dd = np.sqrt(((pts[:, None, :] - pts[None, :, :]) ** 2).sum(axis=2))
+        buddies = (dd <= (1.0 / scale)).sum(axis=1) - 1      # 1mm 半径内同伴数
+        detail_area = sum(a for s, b in zip(small, buddies) if b >= 1)
+        flags[role] = detail_area / max(1.0, float(m.sum())) >= 0.0002
+    return flags
+
+
+def merge_specks(cls, subj, scale, policy="auto", min_area_mm2=0.02, keep_diag_mm=1.0):
     """把过小色块并回周边主导色（不直接删、不留洞）；细长线保留。
 
     - 面积阈值按物理尺寸换算：同一张图换分辨率，清理结果不漂移
       （外部开源工程实测：固定像素阈值让同图不同分辨率分色差 79%）
     - 细长块（bbox 对角 >= keep_diag_mm）免删：蕾丝边、睫毛、白挑染都是
       细长条，按面积过滤会整条消失
+    - policy=auto：细节层（1mm 内有同伴的小块面积占比 >=0.02%）整层豁免，
+      其余层走默认阈值清零星噪点
+    - policy=keep：完全不清；policy=off：所有层走默认阈值（老行为）
     - 每个小块的替换色 = 邻域像素投票最多的角色（无邻色时才保持原样）
     """
+    detail = {}
+    if policy == "auto":
+        detail = speck_detail_flags(cls, subj, scale, min_area_mm2, keep_diag_mm)
+        names = [r for r in ROLES if detail.get(r)]
+        print("碎片清理: auto —— 细节层 %s 全保留，其余层按默认阈值清理" % (names if names else "无"))
+    elif policy == "keep":
+        print("碎片清理: keep —— 全部保留，不清任何小色块")
+    else:
+        print("碎片清理: off —— 所有层按默认阈值 %gmm²/%gmm 清理" % (min_area_mm2, keep_diag_mm))
+
     out = cls.copy()
     for role in ROLES:
         i = ROLES.index(role) + 1
         m = ((cls == i) & (subj == 1)).astype(np.uint8)
         n, lb, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        if policy == "keep" or (policy == "auto" and detail.get(role)):
+            continue
+        ma, kd = min_area_mm2, keep_diag_mm
         for k in range(1, n):
             area_mm2 = st[k, cv2.CC_STAT_AREA] * scale * scale
-            if area_mm2 >= min_area_mm2:
+            if area_mm2 >= ma:
                 continue
             w, h = st[k, cv2.CC_STAT_WIDTH], st[k, cv2.CC_STAT_HEIGHT]
-            if math.hypot(w, h) * scale >= keep_diag_mm:
+            if math.hypot(w, h) * scale >= kd:
                 continue
             x, y = st[k, cv2.CC_STAT_LEFT], st[k, cv2.CC_STAT_TOP]
             x0, y0 = max(0, x - 1), max(0, y - 1)
@@ -334,7 +387,8 @@ def main():
     cls[subj == 0] = 0
 
     # 碎片清理：物理尺寸阈值 + 并回邻色（不做 MORPH_OPEN，避免截断细线）
-    cls = merge_specks(cls, subj, scale)
+    # --speck auto 按细节密度自适应：细节层豁免、大色块层照清噪点
+    cls = merge_specks(cls, subj, scale, policy=a.speck)
     masks = {r: ((cls == i) & (subj == 1)).astype(np.uint8) for i, r in enumerate(ROLES)}
     print("四色面积 mm2:", {k: round(float(v.sum()) * scale ** 2, 1) for k, v in masks.items()})
     if HAS_SHAPELY:
