@@ -1,0 +1,8 @@
+# 脚本产物
+__pycache__/
+*.pyc
+out/
+geo/
+geo*/
+*.zip
+.DS_Store
