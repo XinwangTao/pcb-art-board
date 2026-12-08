@@ -110,13 +110,40 @@ def invoke(exe, session, code, timeout):
     return d.get("value")
 
 
-def pick_session(exe, want):
+def auto_open(exe, timeout):
+    """lceda-pro open：拉起一个可见编辑器窗口并返回 session id。"""
+    out, err, rc = run(exe, ["open"], timeout)
+    d = parse_json(out)
+    if d and d.get("ok") and isinstance(d.get("value"), dict):
+        sid = d["value"].get("sessionId")
+        if sid:
+            log("  自动拉起 EDA 窗口（lceda-pro open）: %s" % sid)
+            return sid
+    return None
+
+
+def pick_session(exe, want, auto=True):
     out, err, rc = run(exe, ["session", "list"], 30)
     d = parse_json(out)
     if not d or not d.get("ok"):
         raise SystemExit("session list 失败: %s" % (out[:300] or err[:300]))
     alive = [s for s in d["value"] if s.get("status") == "alive"]
     visible = [s for s in alive if not s.get("headless")]
+    if not alive and auto:
+        import time
+        sid = auto_open(exe, 90)
+        if sid:
+            for _ in range(10):
+                time.sleep(1)
+                out2, _, _ = run(exe, ["session", "list"], 30)
+                d2 = parse_json(out2)
+                if d2 and d2.get("ok"):
+                    hit = [s for s in d2["value"]
+                           if s.get("sessionId") == sid and s.get("status") == "alive"]
+                    if hit:
+                        log("  会话: %s  (%s)" % (sid, hit[0].get("title") or "无标题"))
+                        return sid
+        raise SystemExit("自动拉起失败，也没有存活会话。请手动打开嘉立创 EDA 专业版。")
     if not alive:
         raise SystemExit(
             "没有任何存活的 EDA 会话。请先手动打开嘉立创 EDA 专业版（不要用 --headless）。")
@@ -177,11 +204,53 @@ def to_mil(D, both):
     return board, tasks, (max(xs) - minx, max(ys) - miny)
 
 
+def merge_tasks(tasks, merge):
+    """同层多边形每 merge 个拼成一个 ComplexPolygon（多环数组）。
+
+    背景：EDA 客户端累计 240~320 个图元就会崩，密集板 500+ 独立 Fill 必炸。
+    合并后一个 Fill 图元内多环用 evenodd 填充，外环+孔正确挖空。
+    merge<=1 时不合并（旧行为）。返回 [(layer, [ring_flat, ...]), ...]。
+    """
+    if merge <= 1:
+        return [(l, [flat(p)]) for l, p in tasks]
+    by_layer, order = {}, []
+    for l, p in tasks:
+        if l not in by_layer:
+            by_layer[l] = []
+            order.append(l)
+        by_layer[l].append(p)
+    out = []
+    for l in order:
+        polys = by_layer[l]
+        for i in range(0, len(polys), merge):
+            out.append((l, [flat(p) for p in polys[i:i + merge]]))
+    return out
+
+
+def chunk_by_bytes(tasks, chunk, max_bytes):
+    """按「个数」+「序列化字节数」双约束分批。
+
+    官方 CLI 单次 invoke 代码上限 1MB（CODE_TOO_LARGE），只按个数分批会超。
+    默认每批 ≤900KB 且 ≤chunk 个图元。
+    """
+    batches, cur, cur_bytes = [], [], 0
+    for t in tasks:
+        b = len(json.dumps({"l": t[0], "rings": t[1]}).encode("utf-8"))
+        if cur and (len(cur) >= chunk or cur_bytes + b > max_bytes):
+            batches.append(cur)
+            cur, cur_bytes = [], 0
+        cur.append(t)
+        cur_bytes += b
+    if cur:
+        batches.append(cur)
+    return batches
+
+
 JS_BOARD = """
 const g = %s;
 const p = eda.pcb_MathPolygon.createPolygon(g);
 if (!p) return {ok:false, why:'createPolygon 返回 undefined'};
-const r = await eda.pcb_PrimitivePolyline.create('', 11, p, 10, false);
+const r = await eda.pcb_PrimitivePolyline.create('', 11, p, 1, false);
 let id = null; try { id = r.getState_PrimitiveId(); } catch (e) {}
 return {ok: !!r, id: id};
 """
@@ -191,7 +260,8 @@ const list = %s;
 let ok = 0; const bad = [];
 for (const it of list) {
   try {
-    const cp = eda.pcb_MathPolygon.createComplexPolygon(it.g);
+    const g = it.rings.length === 1 ? it.rings[0] : it.rings;
+    const cp = eda.pcb_MathPolygon.createComplexPolygon(g);
     if (!cp) { bad.push(it.l + ':poly-null'); continue; }
     const f = await eda.pcb_PrimitiveFill.create(it.l, cp, '', 0, 0, false);
     if (f) ok++; else bad.push(it.l + ':fill-null');
@@ -263,7 +333,14 @@ def parse_args():
     p.add_argument("--new-project", default=None, help="新建工程并画进去（给工程名）")
     p.add_argument("--both", action="store_true", help="正反六层（1/2/3/4/5/6）")
     p.add_argument("--keep", action="store_true", help="不清空旧图元")
-    p.add_argument("--chunk", type=int, default=40, help="每批填充数量，默认 40")
+    p.add_argument("--chunk", type=int, default=40, help="每批填充图元数上限，默认 40")
+    p.add_argument("--merge", type=int, default=15,
+                   help="同层每 N 个多边形合并成 1 个图元，避开 EDA 240~320 图元崩溃线；"
+                        "1 或 0 表示不合并。默认 15")
+    p.add_argument("--batch-bytes", type=int, default=900 * 1024,
+                   help="每批 invoke 代码字节上限（官方 1MB 硬限），默认 921600")
+    p.add_argument("--no-auto-open", action="store_true",
+                   help="无存活会话时不自动拉起 EDA 窗口")
     p.add_argument("--snap", default=None, help="截图保存路径；不给则不截图")
     p.add_argument("--timeout", type=int, default=300, help="单条 invoke 超时秒数")
     return p.parse_args()
@@ -290,7 +367,7 @@ def main():
     log("CLI:", exe)
 
     log("[1/6] 找会话")
-    sid = pick_session(exe, a.session)
+    sid = pick_session(exe, a.session, auto=not a.no_auto_open)
 
     pcb = None
     if a.new_project:
@@ -323,24 +400,25 @@ def main():
         r = invoke(exe, sid, JS_CLEAR, a.timeout)
         log("      清掉 %s 个" % r.get("cleared"))
 
-    board, tasks, (W, H) = to_mil(D, a.both)
-    log("[5/6] 写图元  板 %.1f x %.1f mm，填充 %d 个%s"
-        % (W, H, len(tasks), "（双面）" if a.both else ""))
+    board, tasks_raw, (W, H) = to_mil(D, a.both)
+    tasks = merge_tasks(tasks_raw, a.merge)
+    log("[5/6] 写图元  板 %.1f x %.1f mm，原多边形 %d 个，合并后图元 %d 个%s"
+        % (W, H, len(tasks_raw), len(tasks), "（双面）" if a.both else ""))
 
     r = invoke(exe, sid, JS_BOARD % json.dumps(flat(board)), a.timeout)
     if not r.get("ok"):
         raise SystemExit("板框写入失败: %s" % r)
     log("      板框 ok  折点 %d  id=%s" % (len(board), r.get("id")))
 
+    batches = chunk_by_bytes(tasks, a.chunk, a.batch_bytes)
     done, fail, bad_all = 0, 0, []
-    for s0 in range(0, len(tasks), a.chunk):
-        part = tasks[s0:s0 + a.chunk]
-        code = JS_BATCH % json.dumps([{"l": l, "g": flat(p)} for l, p in part])
+    for bi, part in enumerate(batches):
+        code = JS_BATCH % json.dumps([{"l": l, "rings": rings} for l, rings in part])
         r = invoke(exe, sid, code, a.timeout)
         done += r.get("ok", 0)
         fail += len(r.get("bad") or [])
         bad_all += (r.get("bad") or [])
-        log("      进度 %d/%d" % (min(s0 + a.chunk, len(tasks)), len(tasks)))
+        log("      批 %d/%d：+%d 图元" % (bi + 1, len(batches), len(part)))
 
     log("[6/6] 保存并校验")
     r = invoke(exe, sid, JS_REPORT, a.timeout)

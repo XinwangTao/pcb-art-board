@@ -456,7 +456,9 @@ const u = new Uint8Array(await b.arrayBuffer());
 
 **用户拍板：全部走嘉立创官方 CLI，不再用插件桥接方案。** 插件时代的 bridge/easyeda-api 只保留作参考资料（`references/` 文档库、`bridge-server.mjs` 备用件），不是执行通道。§3.8.7 的旧桥仅在 CLI 通道整体不可用时才考虑，别主动用。
 
-**结论：官方 CLI 能画图元，但必须同时满足两条——① 会话是用户**可见窗口**（不是 `--headless`）；② PCB 文档已激活。** 满足时 `PrimitiveFill.create` / `PrimitivePolyline.create` 全部正常返回 primitiveId。实测：单面 206 个图元 6.8 秒、双面 412 个图元 7 秒。
+**结论：官方 CLI 能画图元，但必须同时满足两条——① 会话是**可见窗口**（不是 `--headless`）；② PCB 文档已激活。** 满足时 `PrimitiveFill.create` / `PrimitivePolyline.create` 全部正常返回 primitiveId。实测：单面 206 个图元 6.8 秒、双面 412 个图元 7 秒。
+
+**2026-12-08 新增实测：`lceda-pro open` 可以自动拉起可见窗口**（无需用户手动开 EDA），返回的会话 `origin:"cli"`、`headless:false`，和用户手动开的窗口一样能写图元——但窗口停在"开始页"，必须配合 `--new-project` 建工程 + PCB 才能写（`pcb_*` 在无文档时返回 null，报 `Cannot read properties of null (reading 'primitiveId')`）。整条链路：`lceda-pro open` → `push_cli.py --new-project` 全自动，零手动。`push_cli.py` 默认无存活会话时自动拉起，`--no-auto-open` 关闭。另有 `lceda-pro activate` 把 EDA 窗口提到前台聚焦。
 
 > ⚠️ 之前"CLI 不能画图"的结论是**错的**。当时用的是 `--headless` 会话 + HTTP 桥两条路叠加，headless 会话里同样的代码报 `primitiveId` undefined、读接口却正常，于是被误判成"CLI 不行"。**真正的原因是会话不可见，不是 CLI 不行。**
 
@@ -591,6 +593,17 @@ tasks = ([(1, src(p)) for p in D["copper"]]   + [(3, src(p)) for p in D["white"]
 - 写完按层复核，数量应是 `{"1":1,"2":1,"3":1,"4":1,"5":2,"6":2}`（`5`/`6` 是开窗两块：主体 + 零散小块）。
 - 覆盖率检查：背面三层的净面积必须与正面**逐项相等**（本次 1658.4 / 1444.7 / 894.1 mm²），不等就说明复制时改了坐标。
 
+### 3.11 图元合并、1MB 上限、自动拉起（2026-12-08 实测，吸收自 anime-pcb-charm v4.0.4 的 CLI 坑）
+
+三条经验全部落地进 `push_cli.py`，默认值即推荐值，一般不用动：
+
+1. **图元合并 `--merge 15`（默认）**：同层每 15 个多边形拼成一个 ComplexPolygon 图元。外部工程实测 EDA 客户端累计 240~320 个图元会崩；本机 4.1.126 实测 370 个独立 Fill **没崩**（10 批全成功），但合并仍有硬收益：370 多边形 → 26 图元，工程文件更小、打开更快、后续手改不卡。**两种写法截图逐像素比对 0 差异**（47.7 万像素全同），合并不影响成品观感。`--merge 1` 可回退旧行为（个别 EDA 版本若报带孔 ComplexPolygon 不收，把 merge 调小，如 5）。
+   ⚠️ **多环格式是嵌套数组，不是平铺 concat**：`createComplexPolygon([ring1, ring2, ...])`，每个 ring 是带 `'L'` 的源数组。平铺拼接成单数组会返回 `undefined`、随后 `create` 报 `Cannot read properties of undefined`（本次实测踩中，官方格式见 `doc api PCB_MathPolygon createComplexPolygon`）。
+2. **单次 invoke 代码上限 1MB**：超出报 `CODE_TOO_LARGE`。`push_cli.py` 现在按「每批 ≤40 图元 + 序列化后 ≤900KB」双约束分批（`--chunk` / `--batch-bytes` 可调）。密集板按字节先爆，稀疏板按个数先爆，两个约束都要有。
+3. **板框 Polyline 线宽必须是 1mil**（`push_cli.py` 已从 10mil 改回 1mil）：粗线会吃掉设计余量，导致 `Board Outline to Fill Region` 类间距 DRC。改 1mil 后本次鲸鱼女仆板 DRC 问题数 0。
+4. **自动拉起嘉立创**：无存活会话时 `lceda-pro open` 拉起可见窗口（§3.8 已述），`push_cli.py` 内置；`--no-auto-open` 关闭。
+5. 附：`lceda-pro` 命令面还有 `activate`（聚焦窗口）、`doctor`（探活，`connected:true/false`）、`session list/close/abort`、`mode switch/query`、`format validate`（校验手写的 eprj3 源文本）、`doc api/external/format`（API 文档渐进查询）、`--mcp stdio|http`（MCP server 模式）。invoke 代码**必须顶层 `return`**，包进 `(async()=>{})()` 会拿到 null。
+
 ---
 
 ## 4. 失败模式（按代价排序）
@@ -612,6 +625,8 @@ tasks = ([(1, src(p)) for p in D["copper"]]   + [(3, src(p)) for p in D["white"]
 14. **没活动文档就调 `pcb_*`** → 全部 `null.map`，且 EDA 可能只是停在"开始页"，得自己建工程 + PCB（§3.9）。
 15. **用 `--headless` 会话画图** → `PrimitiveFill.create` 报 `primitiveId` undefined，读接口却正常，极易误判成"CLI 根本不能画"。真正原因是会话不可见，必须用用户可见窗口（§3.8）。
 16. **锚点档位给太少** → 同色的暗部/高光被并掉，深发上的浅蓝高光斑整片消失，面积对账还显示"通过"（§2.3 第 1 条）。
+17. **多环合并用平铺 concat** → `createComplexPolygon` 返回 undefined，整批填充失败。正确格式是嵌套数组 `[ring1, ring2, ...]`，每个 ring 独立带 `'L'`（§3.11 第 1 条）。
+18. **单批图元塞太多** → 官方 CLI 单次 invoke 代码上限 1MB，超出报 `CODE_TOO_LARGE`，批内图元全部不写。按字节 ≤900KB + 个数 ≤40 双约束分批（§3.11 第 2 条）。
 17. **异形板背面做 x 镜像** → 背面铜/开窗整圈甩到板框外，白写一轮。同坐标（§2.4、§3.10）。
 18. **铜层忘了挖掉米黄区** → 开窗下面全有铜，出来整块金，"米黄身体"凭空消失（§2.3 第 9 条）。
 19. **用 `medianBlur` 压抗锯齿杂点** → 边界仍是散点，看着脏。改单热+5×5 均值+argmax（§2.3 第 3 条）。
@@ -660,7 +675,7 @@ tasks = ([(1, src(p)) for p in D["copper"]]   + [(3, src(p)) for p in D["white"]
 | `scripts/compose.py` | 出四张给用户拍板的图：`stages.png`（G1 分色过程六联）、`simplified.png`（G2 配色简化稿）、`schemes.png`（G3 多套配色）、`sizes.png`（G4 尺寸档位，同比例尺 + 参照线）。**每张各占一个闸门**（§2.0a、§2.1） |
 | `scripts/palette_probe.py` | 量源图真实主色（hex + 占比），供手填 `--colors`。纯 OpenCV，不碰 EDA |
 | `scripts/preview.py` | 预览专用：按**真实可达色**渲染多套配色（含 §9 的四色全开方案）与多档同比例尺尺寸图，并打印分色占比/剪影覆盖率/实心度。不碰 EDA |
-| `scripts/push_cli.py` | ★主用。找可见会话 → 建工程 → 板框 → 分批填充 → 保存 + DRC + 按层统计 → 截图。走官方 CLI，不开扩展、不开桥。`--both` 写正反六层 |
+| `scripts/push_cli.py` | ★主用。自动拉起 EDA 窗口 → 找可见会话 → 建工程 → 板框(1mil) → 合并分批填充 → 保存 + DRC + 按层统计 → 截图。走官方 CLI，不开扩展、不开桥。`--both` 写正反六层 |
 | `scripts/push_to_eda.py` | 旧通道，走本地 HTTP 桥。仅当 CLI 不可用时回退，逻辑同上一行 |
 
 > 双面时 JSON 用 `copper/white/gold` + `copper_b/white_b/gold_b` 两组键。`push_cli.py --both` 会优先取 `*_b`，没有则复用正面那份（同坐标）；`push_to_eda.py` 只认前三组，六层写法见 §3.10。
@@ -675,7 +690,10 @@ tasks = ([(1, src(p)) for p in D["copper"]]   + [(3, src(p)) for p in D["white"]
 | `--keep` | 不清空旧图元（默认先清空，可反复重推） |
 | `--snap 路径` | 截图画布并落盘 |
 | `--session` / `--exe` | 手动指定会话或可执行文件，默认自动探测 |
-| `--chunk` | 每批填充数，默认 40，超大板可调小 |
+| `--merge N` | 同层每 N 个多边形合并成 1 个图元（默认 15；1 或 0 不合并）。避开图元爆炸、让工程文件轻量 |
+| `--batch-bytes N` | 每批 invoke 代码字节上限（默认 900KB，官方 1MB 硬限） |
+| `--no-auto-open` | 无存活会话时**不**自动拉起 EDA 窗口（默认会拉起） |
+| `--chunk` | 每批填充图元数上限，默认 40（与 `--batch-bytes` 双约束） |
 
 **不单独打包、已有替代方案的四件事**
 
@@ -902,4 +920,15 @@ python scripts/preview.py --src 图.png --out prev --mode all --sizes 60,75,90 -
 ### 13.4 协议提醒
 
 对方 GPL-3.0：**借鉴思路、重写实现合法；整段抄代码会传染协议**。本 skill 的 v2 改动全部自研实现，参数值（0.04 门槛、18 亮度差、1mm 细线保留、resolution=4）属于工程调参经验。仓库若挂 LICENSE，选宽松协议前先确认没有直接复制对方源码。
+
+### 13.5 第二波借鉴：anime-pcb-charm v4.0.4（作者已切嘉立创 CLI 路线，2026-12-08）
+
+对方 v4.0.4 彻底切到官方 CLI（`lceda-pro`），踩坑与本 skill 高度重合（可见会话、激活 PCB、多会话、背面不镜像、ok:true≠成功、PowerShell 抓 stdout、铜到板边余量），互相印证路线正确。本次吸收并在本机实测通过的四条已落地 §3.11（merge 合并 / 1MB 上限 / 板框 1mil / 自动拉起 + 顶层 return）。另记对方设施，做对应需求时再建：
+
+- **`lceda-pro doctor` 探活**：`connected:true` 才继续，别拿进程存在当通道可用（§3.8.1 已有此命令）。
+- **多块 PCB 时停下来问用户**：不猜哪块是目标板。本 skill 的 `--new-project` 每次建新板天然避坑；若走"写进现有工程"，先 `session list` + 让用户确认再动手。
+- **stdout 取"最后一个以 `{` 开头的行"**：libpng/electron 警告全在 stderr，parse_json 已兼容。
+- **Gerber 反渲染自检**：写完板导 Gerber 回来渲染成 CAM 预览，和原稿对比（单色渲染不区分有铜/无铜，下单仍以 Gerber 为准；3D 预览同理）。本 skill 尚缺，待建（任务 #10）。
+- **自动回归**：对方 162 项断言。本 skill 改脚本后靠旧板重跑对账，长期值得建 regress 脚本。
+- 对方带孔 ComplexPolygon 在个别 EDA 版本不被 `pcb_PrimitiveFill` 接受、需把 merge 调小（如 5）——本机 4.1.126 实测 merge 15 带孔多环正常，此坑记为版本回退预案。
 
