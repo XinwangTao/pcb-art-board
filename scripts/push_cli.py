@@ -331,7 +331,11 @@ def parse_args():
     p.add_argument("--exe", default=None, help="lceda-pro.exe 路径，默认自动探测")
     p.add_argument("--session", default=None, help="指定会话 id，默认选可见窗口")
     p.add_argument("--new-project", default=None, help="新建工程并画进去（给工程名）")
-    p.add_argument("--both", action="store_true", help="正反六层（1/2/3/4/5/6）")
+    p.add_argument("--both", dest="both", action="store_true",
+                   help="正反六层（1/2/3/4/5/6）。这是默认值，显式写上也不会出错")
+    p.add_argument("--single", dest="both", action="store_false",
+                   help="只写顶层 1/3/5。仅当用户明确说'只要一面'时才用")
+    p.set_defaults(both=True)
     p.add_argument("--keep", action="store_true", help="不清空旧图元")
     p.add_argument("--chunk", type=int, default=40, help="每批填充图元数上限，默认 40")
     p.add_argument("--merge", type=int, default=15,

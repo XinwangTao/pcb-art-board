@@ -191,7 +191,11 @@ def main():
     ap.add_argument("--exe", default=None, help="lceda-pro.exe 路径，默认自动探测")
     ap.add_argument("--session", default=None, help="指定会话 id，默认选可见窗口")
     ap.add_argument("--json", default=None, help="make_geometry.py 产出的 polys.json，用于对账")
-    ap.add_argument("--both", action="store_true", help="双面工程，按六层对账")
+    ap.add_argument("--both", dest="both", action="store_true",
+                    help="双面工程，按六层 1..6 对账。这是默认值")
+    ap.add_argument("--single", dest="both", action="store_false",
+                    help="单面工程，只按 1/3/5 对账")
+    ap.set_defaults(both=True)
     ap.add_argument("--no-geometry", action="store_true", help="只数填充图元，不取多边形几何")
     ap.add_argument("--merge", type=int, default=15, help="push_cli 用的合并值，默认 15")
     ap.add_argument("--tol", type=float, default=5.0, help="面积容差百分比，默认 5")
