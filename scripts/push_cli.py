@@ -271,6 +271,15 @@ def parse_args():
 
 def main():
     a = parse_args()
+    if sys.platform != "win32":
+        raise SystemExit(
+            "写板需要嘉立创 EDA 专业版的官方 CLI，目前只有 Windows 桌面客户端。\n"
+            "macOS/Linux 可选路径：\n"
+            "  ① 云 Windows / 远程 Windows 机器装嘉立创 EDA，把 polys.json 传过去跑本脚本；\n"
+            "  ② 本地 Windows 虚拟机；\n"
+            "  ③ 只跑到 polys.json + preview.png（本机纯 Python 可用），\n"
+            "     几何导出 DXF/Gerber 后人工导入嘉立创网页版编辑器。\n"
+            "详见 README「macOS / Linux 支持」。")
     if not os.path.isfile(a.json):
         raise SystemExit("读不到 %s" % a.json)
     D = json.load(open(a.json, encoding="utf-8"))

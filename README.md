@@ -100,7 +100,32 @@ C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\w
 
 复制后 `SKILL.md` 会被豆包识别为可用技能；用户说"把这张图做成电路板/艺术板"即触发。
 
-**其他 AI 客户端**：把 `SKILL.md` 完整喂给 AI 作为工作说明书，`scripts/` 里的 Python 脚本直接在装有 Python 的机器上运行。
+## 支持的 AI 客户端（不只豆包）
+
+仓库与客户端无关：`scripts/` 是纯 Python 脚本，写板走嘉立创官方 CLI，**任何能读文件 + 跑命令行的 AI 都能用它**。`SKILL.md` 是通用 skill 格式（frontmatter + 工作说明书），`README.md` 的"给陌生 AI 的执行约定"就是为任何客户端写的。
+
+| 客户端 | 挂载方式 |
+|---|---|
+| 豆包 / WorkBuddy 等 skill 型客户端 | 把仓库复制到该客户端的 skills 目录（豆包路径见上；WorkBuddy 按其 skill 目录规则），SKILL.md 会被自动识别 |
+| Claude Code | `cp -r pcb-art-board ~/.claude/skills/`，或直接把仓库地址贴给 Claude 让它克隆后读 README |
+| Codex / 其它支持 SKILL.md 的客户端 | 克隆仓库，AI 读 `README.md` + `SKILL.md` 后按"快速开始"三条命令执行 |
+| deepseek harness / 通用 harness | 把 `SKILL.md` 全文作为系统提示词/说明书喂给 agent，`scripts/` 里的 Python 脚本直接在装了 Python 的机器上运行 |
+| 兜底（任何 AI） | 把仓库地址发给 AI，让它：克隆 → 读 README"环境自检"四步 → 读 SKILL.md → 开工 |
+
+## macOS / Linux 支持
+
+| 阶段 | macOS / Linux | 说明 |
+|---|---|---|
+| 测色 / 重绘 / 几何 / 预览（`palette_probe.py`、`make_geometry.py`） | ✅ 完全可用 | 纯 Python，跨平台 |
+| 写板进 EDA（`push_cli.py`） | ⚠️ 需要 Windows | 嘉立创 EDA 专业版的官方 CLI 目前只有 Windows 桌面客户端 |
+
+mac / Linux 用户写板的三条路：
+
+1. **云 Windows / 远程 Windows 机器**：装嘉立创 EDA 专业版，把 `polys.json` 传过去跑 `push_cli.py`（推荐，最省事）；
+2. **本地 Windows 虚拟机**（Parallels / UTM / VMware）：同上；
+3. **半自动**：只跑到 `polys.json` + `preview.png`（mac 上就能做），几何导出 DXF/Gerber 后人工导入嘉立创网页版编辑器。
+
+`push_cli.py` 在非 Windows 上会直接报错并提示上述路径，不会静默失败。
 
 ---
 
