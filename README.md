@@ -46,17 +46,21 @@
 
 > ⚠️ **本仓库是一个 Skill，不是普通脚本项目。** 只 `git clone`、只读代码，AI 助手是看不见它的；必须把整个目录复制进客户端的 skills 目录，`SKILL.md` 才会被识别成技能，用户说"把这张图做成艺术板 / 装饰板 / 异形板"时才会自动触发。**不装 = 这些脚本没有任何 AI 会主动去用。**
 
-**豆包客户端**（Windows）：
+**豆包客户端**（Windows）。⚠️ 豆包会扫描**两个目录**，装进其中任意一个即可被识别；**两个都装最稳**（客户端 UI 的"本地"技能板块扫第一个，工作模式运行时扫第二个）：
 
 ```powershell
-$src = "C:\Users\<用户名>\Doubao\chats\...\pcb-art-board"      # 你克隆的位置
-$dst = "C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\pcb-art-board"
-Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+$src = "C:\Users\<用户名>\...\pcb-art-board"      # 你克隆的位置
+# ① 豆包桌面客户端本地技能目录（UI「技能-本地」板块扫描这里）
+$dst1 = "C:\Users\<用户名>\Doubao\skills\pcb-art-board"
+Copy-Item -LiteralPath $src -Destination $dst1 -Recurse -Force
+# ② 工作模式运行目录（agent 会话运行时扫描这里，旧版主要路径，装上是双保险）
+$dst2 = "C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\pcb-art-board"
+Copy-Item -LiteralPath $src -Destination $dst2 -Recurse -Force
 ```
 
 **装完这样验证**（三步都过才算装好，缺一步 AI 就用不上）：
 
-1. `$dst\SKILL.md` 存在；`$dst\references` 有 273 个文件；`$dst\scripts` 里 `probe_fills.py`、`push_cli.py`、`make_geometry.py` 都在
+1. 目标目录（$dst1 或 $dst2）里的 `SKILL.md` 存在；`references` 有 273 个文件；`scripts` 里 `probe_fills.py`、`push_cli.py`、`make_geometry.py` 都在
 2. 重启豆包客户端（技能列表在启动时扫描，不重启不会出现）
 3. 客户端技能列表里出现 `pcb-art-board`，描述以"设计并落地艺术 PCB"开头
 
@@ -189,10 +193,11 @@ python scripts/probe_fills.py --json out/polys.json
 └── scripts/
     ├── make_geometry.py   # 图 → polys.json + preview + compare（离线，不碰 EDA）
     ├── palette_probe.py   # 量源图真实主色（离线）
-    ├── push_cli.py        # polys.json → 官方 CLI 写板（唯一主通道）
+    ├── push_cli.py        # polys.json → 官方 CLI 写板 + [6/6] 复核 + 截图（唯一主通道）
     ├── probe_fills.py     # 写板后复核：层内数量 / 环数 / 面积对账（只读）
     ├── preview.py         # 线稿贴纸专用预览（满彩图勿用，深蓝会被误当墨线）
     ├── make_lineart.py    # 线描图（单色描边）模式
+    ├── compose.py         # 出四张给用户拍板的图（分色过程/简化稿/配色方案/尺寸档位）
     ├── push_to_eda.py     # 旧插件桥（备用，弃用为主）
     └── bridge-server.mjs  # 旧桥服务（备用）
 ```
@@ -206,7 +211,8 @@ python scripts/probe_fills.py --json out/polys.json
 ```
 这是我的开源项目，请先按它的说明把环境准备好：
 1. 把它装成 skill（关键一步）：克隆 https://github.com/hdykyyy/pcb-art-board 后，
-   整个目录复制到客户端的 skills 目录（豆包是 ...\.doubao\agent_mode\workspace\.user_skills\pcb-art-board\），
+   整个目录复制到客户端的 skills 目录（豆包是 C:\Users\<用户名>\Doubao\skills\pcb-art-board\，
+   再双保险复制到 ...\.doubao\agent_mode\workspace\.user_skills\pcb-art-board\），
    然后重启客户端，确认技能列表里出现 pcb-art-board；不装的话你无法自动触发这个技能。
 2. 完整读 README.md 和 SKILL.md，先做"环境自检"四步（Python 依赖、嘉立创 EDA 版本、可见会话、最小样例）
 3. 嘉立创 EDA 专业版我已打开并保持窗口可见
@@ -215,11 +221,11 @@ python scripts/probe_fills.py --json out/polys.json
 
 三个前提：①仓库**装进 skills 目录并重启客户端**，否则 AI 不会自动用这些脚本；②嘉立创 EDA 专业版可用（`lceda-pro open` 能自动拉起可见窗口）；③网络能访问 GitHub。
 
-1. **先确认它已经装成 skill**：仓库必须被复制进客户端 skills 目录并重启客户端，`SKILL.md` 才会被识别；只克隆不装，第 2~5 条的流程没有任何 AI 会主动执行。
+1. **先确认它已经装成 skill**：仓库必须被复制进客户端 skills 目录并重启客户端，`SKILL.md` 才会被识别；只克隆不装，第 2~5 条的流程没有任何 AI 会主动执行。**装完要按「装成 Skill」的验证三步走完，并在回复里向用户报告"已装好、已重启验证"**。
 2. **先完整读 `SKILL.md`**，特别是 §0 铁律、§0.5 快速开始、§2 七步流程、§4 失败模式、§7 提示词方法论，不要凭 README 就开始写板。
 3. **按"环境自检"四步走完再动手**：Python 依赖 → EDA 版本 → 可见会话 → 最小样例跑通。
 4. **每个阶段产物发用户确认**：配色方案（每套一张真彩图）、成品模拟 preview.png、写板后截图，用户说 OK 才进下一步。
-5. **验证靠数据不靠眼睛**：`probe_fills.py --json out/polys.json` 判据通过（层分布、数量、面积；合并填充按脚本说明跳过面积）、DRC 仅参考、双面层数对称。
+5. **验证靠数据不靠眼睛**：`probe_fills.py --json out/polys.json` 判据通过（层分布、数量、面积；合并填充按脚本说明只对数量层分布）、DRC 仅参考、双面层数对称。
 6. **色值永远从源图实测**（palette_probe），换图必须重测，禁止沿用上一张板的值。
 
 ## 开源许可
@@ -246,4 +252,4 @@ git add -A; git commit -m "改了什么"; git push
 
 （国内网络需代理：`$env:HTTPS_PROXY="http://127.0.0.1:<代理端口>"`）
 
-同步到豆包运行目录：仓库内容复制到 `...\.user_skills\pcb-art-board\`（见"安装成 Skill"）。
+同步到豆包运行目录：仓库内容复制到 `C:\Users\<用户名>\Doubao\skills\pcb-art-board\` 和 `...\.user_skills\pcb-art-board\`（见"安装成 Skill"）。
