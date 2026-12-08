@@ -10,13 +10,27 @@
   polys.json     board / copper / gold / white 四组多边形（单位 mm，中心为原点）
   preview.png    成品色模拟
   compare.png    源图 | 成品模拟 并排
+
+v2 更新（借鉴外部开源工程经验，自研重写）：
+  1. 亚像素圆滑：矢量环经 shapely 保形简化 + 缓冲往返，磨掉像素阶梯（shapely 缺失时自动降级旧行为）
+  2. 碎片清理改为「物理尺寸阈值 + 并回周边主导色」，细长线（bbox 对角 >= 1mm）保留
+     ——阈值按 mm 换算，同一张图换分辨率结果不漂移；不再用 MORPH_OPEN（会截断细线）
+  3. 自动分色加两簇门槛：k-means 中间两簇亮度差 <18 且小簇 <4% 时并回相邻簇，
+     同色系明暗渐变不再被劈成两个颜色（手动 --colors 不受影响）
 """
 import argparse
 import json
+import math
 import os
 
 import cv2
 import numpy as np
+
+try:
+    from shapely.geometry import Polygon as SPolygon
+    HAS_SHAPELY = True
+except ImportError:
+    HAS_SHAPELY = False
 
 ROLES = ("gold", "navy", "lblue", "white")
 
@@ -43,7 +57,11 @@ def hex2bgr(s):
 
 
 def build_palette(img, subj, manual):
-    """返回 {角色: BGR 主色}。manual 优先；否则 k-means(k=4) + 自动分角色。"""
+    """返回 {角色: BGR 主色}。manual 优先；否则 k-means(k=4) + 自动分角色。
+
+    自动模式带「两簇门槛」：中间两簇亮度差 <18 且小簇占比 <4% 时并回相邻簇，
+    同色系明暗渐变不会被劈成深浅两个颜色（外部开源工程实测经验，v3.10 口径）。
+    """
     if manual:
         pal = {}
         for item in manual.split(","):
@@ -58,6 +76,8 @@ def build_palette(img, subj, manual):
     sel = px[np.random.RandomState(0).choice(len(px), min(80000, len(px)), replace=False)]
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5)
     _, _, cen = cv2.kmeans(sel, 4, None, crit, 8, cv2.KMEANS_PP_CENTERS)
+    _, lab_k, _ = cv2.kmeans(sel, 4, None, crit, 8, cv2.KMEANS_PP_CENTERS)
+    counts = np.bincount(lab_k.ravel(), minlength=4)
 
     lab = cv2.cvtColor(np.uint8([cen]), cv2.COLOR_BGR2LAB)[0].astype(np.float32)
     order = np.argsort(-lab[:, 0])           # 亮 -> 暗
@@ -66,6 +86,20 @@ def build_palette(img, subj, manual):
     pal["white"] = tuple(int(v) for v in cen[order[0]])
     pal["navy"] = tuple(int(v) for v in cen[order[-1]])
     mid = list(order[1:3])
+
+    # ---- 两簇门槛（只在自动模式生效）----
+    # 中间两簇亮度差 <18 且小簇 <4%：只是主色的明暗渐变，小簇锚点并入大簇。
+    l_mid = (lab[mid[0], 0], lab[mid[1], 0])
+    tot_mid = counts[mid[0]] + counts[mid[1]]
+    share = min(counts[mid[0]], counts[mid[1]]) / max(1, tot_mid)
+    if abs(l_mid[0] - l_mid[1]) < 18.0 and share < 0.04:
+        big = mid[0] if counts[mid[0]] >= counts[mid[1]] else mid[1]
+        small = mid[1] if big == mid[0] else mid[0]
+        cen[small] = cen[big]
+        pal["gold"] = tuple(int(v) for v in cen[big])
+        pal["lblue"] = tuple(int(v) for v in cen[big])
+        return pal, "auto(k=4, merged-mid)"
+
     # 剩下两簇：b* 更大（偏黄）的那个当金线
     if lab[mid[0], 2] >= lab[mid[1], 2]:
         pal["gold"], pal["lblue"] = tuple(int(v) for v in cen[mid[0]]), tuple(int(v) for v in cen[mid[1]])
@@ -107,8 +141,47 @@ def subject_mask(img):
     return subj | ((inv == 1) & (t != 2)).astype(np.uint8)
 
 
-def polys(mask, scale, up, eps_mm, passes, lam, min_mm2, cx, cy):
-    """轮廓 -> 单路径 keyhole 多边形（mm）。孔保持 findContours 的绕向。"""
+def merge_specks(cls, subj, scale, min_area_mm2=0.02, keep_diag_mm=1.0):
+    """把过小色块并回周边主导色（不直接删、不留洞）；细长线保留。
+
+    - 面积阈值按物理尺寸换算：同一张图换分辨率，清理结果不漂移
+      （外部开源工程实测：固定像素阈值让同图不同分辨率分色差 79%）
+    - 细长块（bbox 对角 >= keep_diag_mm）免删：蕾丝边、睫毛、白挑染都是
+      细长条，按面积过滤会整条消失
+    - 每个小块的替换色 = 邻域像素投票最多的角色（无邻色时才保持原样）
+    """
+    out = cls.copy()
+    for role in ROLES:
+        i = ROLES.index(role) + 1
+        m = ((cls == i) & (subj == 1)).astype(np.uint8)
+        n, lb, st, _ = cv2.connectedComponentsWithStats(m, 8)
+        for k in range(1, n):
+            area_mm2 = st[k, cv2.CC_STAT_AREA] * scale * scale
+            if area_mm2 >= min_area_mm2:
+                continue
+            w, h = st[k, cv2.CC_STAT_WIDTH], st[k, cv2.CC_STAT_HEIGHT]
+            if math.hypot(w, h) * scale >= keep_diag_mm:
+                continue
+            x, y = st[k, cv2.CC_STAT_LEFT], st[k, cv2.CC_STAT_TOP]
+            x0, y0 = max(0, x - 1), max(0, y - 1)
+            x1, y1 = min(cls.shape[1], x + w + 1), min(cls.shape[0], y + h + 1)
+            blk = (lb[y0:y1, x0:x1] == k)
+            nb = cv2.dilate(blk.astype(np.uint8), np.ones((3, 3), np.uint8)) & (blk == 0)
+            neigh = cls[y0:y1, x0:x1][nb == 1]
+            if neigh.size == 0:
+                continue
+            votes = np.bincount(neigh.ravel(), minlength=5)
+            repl = int(votes.argmax())
+            out[y0:y1, x0:x1][blk] = repl
+    return out
+
+
+def polys(mask, scale, up, eps_mm, passes, lam, min_mm2, cx, cy, round_r=0.02):
+    """轮廓 -> 单路径 keyhole 多边形（mm）。孔保持 findContours 的绕向。
+
+    round_r>0 且 shapely 可用时，每条环在合并 keyhole 前做亚像素圆滑：
+    保形简化 + 缓冲往返，磨掉二值轮廓的像素阶梯。
+    """
     big = cv2.resize(mask * 255, None, fx=up, fy=up, interpolation=cv2.INTER_LINEAR)
     big = cv2.GaussianBlur(big, (0, 0), 1.0)
     big = (big > 127).astype(np.uint8)
@@ -134,26 +207,94 @@ def polys(mask, scale, up, eps_mm, passes, lam, min_mm2, cx, cy):
             return None
         return ap
 
+    def to_mm(pts_px):
+        return np.stack([(pts_px[:, 0] / up - cx) * scale,
+                         -(pts_px[:, 1] / up - cy) * scale], axis=1)
+
+    def round_ring(ring_mm, r_mm):
+        """shapely 亚像素圆滑：保形简化 + 缓冲往返（join_style=1 圆角）。
+        输入 mm 坐标闭合环，返回 mm 坐标闭合环（首尾不重复，绕向与原环一致）；
+        失败时原样返回。"""
+        if len(ring_mm) < 8 or r_mm <= 0:
+            return ring_mm
+        try:
+            signed = float(np.sum(ring_mm[:, 0] * np.roll(ring_mm[:, 1], -1)
+                                  - np.roll(ring_mm[:, 0], -1) * ring_mm[:, 1])) / 2
+            p = SPolygon(ring_mm)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if p.is_empty or p.area <= 0:
+                return ring_mm
+            p = p.simplify(eps_mm, preserve_topology=True)
+            if p.is_empty:
+                return ring_mm
+            # resolution=4：每 1/4 圆只放 4 段，避免小半径缓冲产出海量弧段顶点
+            q = p.buffer(r_mm, join_style=1, resolution=4).buffer(-r_mm, join_style=1, resolution=4)
+            if q.is_empty:
+                return ring_mm
+            if q.geom_type == "Polygon":
+                ring = np.asarray(q.exterior.coords)[:, :2]
+            else:
+                parts = [g for g in q.geoms if g.geom_type == "Polygon" and g.area > 0]
+                if not parts:
+                    return ring_mm
+                ring = np.asarray(max(parts, key=lambda g: g.area).exterior.coords)[:, :2]
+            # 缓冲往返产生的小弧段再压缩一次，把顶点数压回合理水平
+            p2 = SPolygon(ring)
+            if p2.is_valid and not p2.is_empty:
+                p2 = p2.simplify(eps_mm * 0.75, preserve_topology=True)
+                if p2.geom_type == "Polygon":
+                    ring = np.asarray(p2.exterior.coords)[:, :2]
+                else:
+                    pts2 = [g for g in p2.geoms if g.geom_type == "Polygon" and g.area > 0]
+                    if pts2:
+                        ring = np.asarray(max(pts2, key=lambda g: g.area).exterior.coords)[:, :2]
+            if len(ring) >= 4 and np.allclose(ring[0], ring[-1], atol=1e-9):
+                ring = ring[:-1]
+            if len(ring) < 3:
+                return ring_mm
+            # shapely 的 buffer 输出 exterior 固定 CCW；把绕向改回与原环一致，
+            # 否则 keyhole 单路径的孔绕向反转，shoelace 面积会把孔加成实心。
+            new_signed = float(np.sum(ring[:, 0] * np.roll(ring[:, 1], -1)
+                                     - np.roll(ring[:, 0], -1) * ring[:, 1])) / 2
+            if signed != 0 and new_signed != 0 and (signed > 0) != (new_signed > 0):
+                ring = ring[::-1]
+            return ring
+        except Exception:
+            return ring_mm
+
+    ring_cache = {}
+
+    def ring_mm(idx):
+        """第 idx 条轮廓 -> mm 坐标平滑环（每条环独立圆滑，孔不被填）。"""
+        if idx not in ring_cache:
+            p = simp(cnts[idx])
+            if p is None:
+                ring_cache[idx] = None
+            else:
+                r = to_mm(p)
+                ring_cache[idx] = round_ring(r, round_r) if (HAS_SHAPELY and round_r > 0) else r
+        return ring_cache[idx]
+
     out = []
     for i, c in enumerate(cnts):
         if hier[i][3] != -1:
             continue
         if cv2.contourArea(c) * s * s < min_mm2:
             continue
-        merged = simp(c)
+        merged = ring_mm(i)
         if merged is None:
             continue
         for j in range(len(cnts)):
             if hier[j][3] != i or cv2.contourArea(cnts[j]) * s * s < min_mm2 * 0.4:
                 continue
-            h = simp(cnts[j])
+            h = ring_mm(j)
             if h is None:
                 continue
             k = int(np.argmin(((merged - h[0]) ** 2).sum(1)))
             merged = np.vstack([merged[:k + 1], h, h[:1] + [delta, delta],
                                 merged[k:k + 1] + [delta, delta], merged[k + 1:]])
-        out.append(np.stack([(merged[:, 0] / up - cx) * scale,
-                             -(merged[:, 1] / up - cy) * scale], axis=1))
+        out.append(merged)
     return out
 
 
@@ -191,20 +332,15 @@ def main():
     cls = anch_role[d.argmin(axis=1)].reshape(H, W).astype(np.uint8)
     cls = cv2.medianBlur(cls, 3)
     cls[subj == 0] = 0
+
+    # 碎片清理：物理尺寸阈值 + 并回邻色（不做 MORPH_OPEN，避免截断细线）
+    cls = merge_specks(cls, subj, scale)
     masks = {r: ((cls == i) & (subj == 1)).astype(np.uint8) for i, r in enumerate(ROLES)}
-
-    def clean(m, min_mm2=0.02):
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-        n2, l2, s2, _ = cv2.connectedComponentsWithStats(m, 8)
-        o = np.zeros_like(m)
-        for i in range(1, n2):
-            if s2[i, cv2.CC_STAT_AREA] * scale ** 2 >= min_mm2:
-                o[l2 == i] = 1
-        return o
-
-    for r in masks:
-        masks[r] = clean(masks[r])
     print("四色面积 mm2:", {k: round(float(v.sum()) * scale ** 2, 1) for k, v in masks.items()})
+    if HAS_SHAPELY:
+        print("矢量圆滑: shapely 亚像素（开）")
+    else:
+        print("矢量圆滑: shapely 缺失，退回旧像素轮廓（pip install shapely 可开启）")
 
     od = max(1, int(round(a.margin / scale)))
     ic = max(1, int(round(a.copper_in / scale)))
@@ -216,10 +352,10 @@ def main():
         copper_mask = cv2.erode(subj, np.ones((ic * 2 + 1,) * 2, np.uint8))
 
     kw = dict(scale=scale, up=a.up, cx=cx, cy=cy)
-    board_p = polys(board_mask, eps_mm=0.05, passes=4, lam=0.3, min_mm2=1.0, **kw)
-    copper_p = polys(copper_mask, eps_mm=0.02, passes=2, lam=0.25, min_mm2=0.15, **kw)
-    gold_p = polys(masks["gold"], eps_mm=0.012, passes=1, lam=0.2, min_mm2=0.02, **kw)
-    white_p = polys(masks["white"], eps_mm=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
+    board_p = polys(board_mask, eps_mm=0.05, round_r=0.03, passes=4, lam=0.3, min_mm2=1.0, **kw)
+    copper_p = polys(copper_mask, eps_mm=0.02, round_r=0.02, passes=2, lam=0.25, min_mm2=0.15, **kw)
+    gold_p = polys(masks["gold"], eps_mm=0.012, round_r=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
+    white_p = polys(masks["white"], eps_mm=0.015, round_r=0.015, passes=1, lam=0.2, min_mm2=0.02, **kw)
     print("多边形数量: 板框 %d / 铜 %d / 金 %d / 白 %d" % (
         len(board_p), len(copper_p), len(gold_p), len(white_p)))
 
