@@ -4,7 +4,7 @@
 >
 > 过程中**配色和尺寸由用户自己选**：AI 出 2~3 套配色方案真彩预览图，用户看图挑；尺寸按 60 / 75 / 90mm 三档由用户定。
 
-> ⚠️ **这是 Skill，不是普通脚本仓库。** 必须先把它复制进客户端的 skills 目录并重启客户端，AI 才会识别并自动触发；只克隆不装，这些脚本没有任何 AI 会用。装法见下方「[装成 Skill（第一步，必做）](#装成-skill第一步必做)」。
+> ⚠️ **这是 Skill，不是普通脚本仓库。** 必须先把它复制进客户端的 skills 目录并重启客户端，AI 才会识别并自动触发；只克隆不装，这些脚本没有任何 AI 会用。装法见下方「[第一步：装成 Skill](#第一步装成-skill任何-ai-拿到仓库先做这件事)」。
 
 ---
 
@@ -42,27 +42,44 @@
 
 ---
 
-## 装成 Skill（第一步，必做）
+## 第一步：装成 Skill（任何 AI 拿到仓库先做这件事）
 
-> ⚠️ **本仓库是一个 Skill，不是普通脚本项目。** 只 `git clone`、只读代码，AI 助手是看不见它的；必须把整个目录复制进客户端的 skills 目录，`SKILL.md` 才会被识别成技能，用户说"把这张图做成艺术板 / 装饰板 / 异形板"时才会自动触发。**不装 = 这些脚本没有任何 AI 会主动去用。**
+> ⚠️ **本仓库是一个 Skill，不是普通脚本项目。** 只 `git clone`、只读代码，AI 助手是看不见它的；必须把整个目录复制进**当前客户端自己的 skills 目录**，`SKILL.md` 才会被识别成技能，用户说"把这张图做成艺术板 / 装饰板 / 异形板"时才会自动触发。**不装 = 这些脚本没有任何 AI 会主动去用。**
 
-**豆包客户端**（Windows）。⚠️ 豆包会扫描**两个目录**，装进其中任意一个即可被识别；**两个都装最稳**（客户端 UI 的"本地"技能板块扫第一个，工作模式运行时扫第二个）：
+**通用装法（适用于任何客户端）：**
+
+1. `git clone https://github.com/hdykyyy/pcb-art-board.git`（网络受限时也可下载 zip 解压）
+2. 找到当前客户端的 skills 目录（按下表；表里没有的客户端，按其官方文档的 skill 目录规则）
+3. 把整个 `pcb-art-board` 目录复制进去（**目录名保持 `pcb-art-board` 不变**）
+4. 重启客户端（大部分客户端在启动时扫描技能列表；纯 CLI 客户端直接开新会话即可）
+5. 验证：客户端技能列表里出现 `pcb-art-board`，描述以"设计并落地艺术 PCB"开头；**验证结果要在回复里报告给用户："已装好、已验证"**
+6. **找不到技能目录时停下来问用户**："你的 AI 客户端是什么？支持 skill 机制吗？"——不要猜一个路径硬塞
+
+| 客户端 | skills 目录 |
+|---|---|
+| 豆包桌面端（Windows） | `C:\Users\<用户名>\Doubao\skills\`（客户端 UI 扫描）+ `.doubao\agent_mode\workspace\.user_skills\`（工作模式运行时扫描），两个都装最稳 |
+| Claude Code | `~/.claude/skills/`（或项目内 `.claude/skills/`） |
+| Codex / OpenAI AgentKit 系 | 按其 skill 目录规则（`~/.codex/skills/` 或项目内 `.codex/skills/`）；未内置 skill 机制时把 `SKILL.md` 全文作为说明书喂给 agent 同样可用 |
+| 通用 harness / 其它 | 无统一规则：优先喂 `SKILL.md` 全文作为系统提示词，`scripts/` 里的 Python 脚本在装了 Python 的机器上直接运行 |
+| 兜底（任何 AI） | 哪怕装不了 skill，也要：克隆 → 读 README + SKILL.md → 跑通"环境自检" → 开工（脚本照样能跑，只是不会自动触发） |
+
+**豆包客户端细节（Windows）**——豆包扫两个目录，装进任意一个即可被识别，两个都装最稳：
 
 ```powershell
 $src = "C:\Users\<用户名>\...\pcb-art-board"      # 你克隆的位置
-# ① 豆包桌面客户端本地技能目录（UI「技能-本地」板块扫描这里）
+# ① 客户端本地技能目录（UI「技能-本地」板块扫描这里）
 $dst1 = "C:\Users\<用户名>\Doubao\skills\pcb-art-board"
 Copy-Item -LiteralPath $src -Destination $dst1 -Recurse -Force
-# ② 工作模式运行目录（agent 会话运行时扫描这里，旧版主要路径，装上是双保险）
+# ② 工作模式运行目录（agent 会话运行时扫描这里）
 $dst2 = "C:\Users\<用户名>\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\pcb-art-board"
 Copy-Item -LiteralPath $src -Destination $dst2 -Recurse -Force
 ```
 
-**装完这样验证**（三步都过才算装好，缺一步 AI 就用不上）：
+装完这样验证（三步都过才算装好）：
 
-1. 目标目录（$dst1 或 $dst2）里的 `SKILL.md` 存在；`references` 有 273 个文件；`scripts` 里 `probe_fills.py`、`push_cli.py`、`make_geometry.py` 都在
-2. 重启豆包客户端（技能列表在启动时扫描，不重启不会出现）
-3. 客户端技能列表里出现 `pcb-art-board`，描述以"设计并落地艺术 PCB"开头
+1. 目标目录里的 `SKILL.md` 存在；`references` 有 273 个文件；`scripts` 里 `probe_fills.py`、`push_cli.py`、`make_geometry.py` 都在
+2. 重启客户端（技能列表在启动时扫描，不重启不会出现）
+3. 客户端技能列表里出现 `pcb-art-board`
 
 **更新仓库之后要重新复制一次**（skills 目录里的是副本，不是软链）：
 
@@ -70,11 +87,11 @@ Copy-Item -LiteralPath $src -Destination $dst2 -Recurse -Force
 Copy-Item -LiteralPath $src\* -Destination $dst -Recurse -Force
 ```
 
-其它客户端（Claude Code / Codex / 通用 harness）的挂载方式见下方「支持的 AI 客户端」。
-
 ---
 
-## 环境要求与自检（AI 执行方，动手前先跑这四条）
+## 第二步：环境检测与部署（AI 执行方，先检测，缺什么装什么）
+
+> 拿到仓库后先跑一遍检测，**缺的东西自动装、装完自动验证**，全部就绪再动工。检测结果向用户报告。
 
 ### 1. Python 与依赖
 
@@ -83,17 +100,23 @@ python --version          # 需要 3.9+
 pip install opencv-python numpy pillow shapely   # shapely 用于亚像素圆滑（缺失时自动降级，但强烈建议装）
 ```
 
-> `opencv-python-headless` 也能用（脚本只做文件级图像处理，不调用 `imshow/namedWindow`）；Pillow 用于预览图写出，shapely 用于亚像素圆滑。
+- **没有 Python**：Windows 上 `winget install Python.Python.3.12`（或到 https://www.python.org/downloads/ 下载安装包）；macOS/Linux 用系统包管理器（`brew install python` / `apt install python3`）。
+- `opencv-python-headless` 也能用（脚本只做文件级图像处理，不调用 `imshow/namedWindow`）；Pillow 用于预览图写出，shapely 用于亚像素圆滑。
 
-### 2. 嘉立创 EDA 专业版（必需，图形界面软件）
+### 2. 嘉立创 EDA 专业版（必需，图形界面软件，官方 CLI 随软件自带）
 
-默认路径 `C:\Users\<用户名>\AppData\Local\Programs\lceda-pro\lceda-pro.exe`，版本要求 **4.1+**（实测 4.1.126 可用）：
+- **检测是否已装**（Windows 默认路径）：
 
 ```powershell
 $exe = "C:\Users\<用户名>\AppData\Local\Programs\lceda-pro\lceda-pro.exe"
-(Get-Item $exe).VersionInfo.FileVersion   # ⚠ --version 实测报 UNKNOWN_FLAG，版本号从这里拿
-& $exe session list 2>&1 | Out-String     # ⚠ PowerShell 抓不到 stdout，必须 | Out-String
+Test-Path $exe                          # True 才算装了
+(Get-Item $exe).VersionInfo.FileVersion # ⚠ --version 实测报 UNKNOWN_FLAG，版本号从这里拿；要求 4.1+（实测 4.1.126）
+& $exe doctor 2>&1 | Out-String         # ⚠ PowerShell 抓不到 stdout，必须 | Out-String
 ```
+
+- **没有装（最常见）**：去嘉立创官网 **https://lceda.cn** 下载「嘉立创 EDA 专业版」Windows 客户端并安装（下载安装包 → 静默安装或让用户双击安装 → 装完再跑上面检测）。CLI 官方文档：https://prodocs.lceda.cn/docs/cli-for-ai.md
+- 装完必须验证：`& $exe doctor` 返回 `"connected":true`（或至少 `{"ok":true,...}`）；`& $exe open` 能拉起可见窗口并返回 `sessionId`。
+- 官方 CLI 只有 Windows 桌面客户端，macOS / Linux 机器写板方案见下方「macOS / Linux 支持」。
 
 ### 3. EDA 会话必须满足两条（否则 CLI 写不进图元）
 
@@ -126,17 +149,9 @@ return { id: f.getState_PrimitiveId() };
 
 ---
 
-## 支持的 AI 客户端（不只豆包）
+## 支持的 AI 客户端
 
-仓库与客户端无关：`scripts/` 是纯 Python 脚本，写板走嘉立创官方 CLI，**任何能读文件 + 跑命令行的 AI 都能用它**。`SKILL.md` 是通用 skill 格式（frontmatter + 工作说明书），`README.md` 的"给陌生 AI 的执行约定"就是为任何客户端写的。
-
-| 客户端 | 挂载方式 |
-|---|---|
-| 豆包 / WorkBuddy 等 skill 型客户端 | 把仓库复制到该客户端的 skills 目录（豆包路径见上方「装成 Skill」；WorkBuddy 按其 skill 目录规则），SKILL.md 会被自动识别 |
-| Claude Code | `cp -r pcb-art-board ~/.claude/skills/`，或直接把仓库地址贴给 Claude 让它克隆后读 README |
-| Codex / 其它支持 SKILL.md 的客户端 | 克隆仓库，AI 读 `README.md` + `SKILL.md` 后按"快速开始"三条命令执行 |
-| deepseek harness / 通用 harness | 把 `SKILL.md` 全文作为系统提示词/说明书喂给 agent，`scripts/` 里的 Python 脚本直接在装了 Python 的机器上运行 |
-| 兜底（任何 AI） | 把仓库地址发给 AI，让它：克隆 → 读 README"环境自检"四步 → 读 SKILL.md → 开工 |
+仓库与客户端无关：`scripts/` 是纯 Python 脚本，写板走嘉立创官方 CLI，**任何能读文件 + 跑命令行的 AI 都能用它**。`SKILL.md` 是通用 skill 格式（frontmatter + 工作说明书）。各客户端的 skill 目录与挂载方式见「第一步」的目录表；**本仓库不为任何单一客户端设计，拿到地址的任何 AI 都按「第一步 → 第二步 → 开工」执行**。
 
 ## macOS / Linux 支持
 
@@ -209,21 +224,21 @@ python scripts/probe_fills.py --json out/polys.json
 **推荐：把下面这段提示词连同仓库地址一起发给 AI（成功率最高）：**
 
 ```
-这是我的开源项目，请先按它的说明把环境准备好：
-1. 把它装成 skill（关键一步）：克隆 https://github.com/hdykyyy/pcb-art-board 后，
-   整个目录复制到客户端的 skills 目录（豆包是 C:\Users\<用户名>\Doubao\skills\pcb-art-board\，
-   再双保险复制到 ...\.doubao\agent_mode\workspace\.user_skills\pcb-art-board\），
-   然后重启客户端，确认技能列表里出现 pcb-art-board；不装的话你无法自动触发这个技能。
-2. 完整读 README.md 和 SKILL.md，先做"环境自检"四步（Python 依赖、嘉立创 EDA 版本、可见会话、最小样例）
-3. 嘉立创 EDA 专业版我已打开并保持窗口可见
-4. 我发图之后，按 SKILL.md 流程做：测色 → 重绘 → 出 2~3 套配色方案给我挑，尺寸报长和宽，我确认后再写板
+这是我的开源项目 https://github.com/hdykyyy/pcb-art-board，请按它的 README 自助完成部署：
+1. 自动检测本机环境（Python / git / 嘉立创 EDA 专业版），缺什么装什么；
+   嘉立创没装就去官网下载安装，装完用 lceda-pro doctor 验证可用
+2. 把它装成你当前客户端的 skill（按 README 的客户端目录表，找不到就告诉我你的客户端是什么）
+3. 完整读 README 和 SKILL.md，跑通环境自检和最小可跑样例，然后向我报告结果
+4. 不要向我的仓库 push 任何改动，有改进建议列出来给我看
+5. 我发图之后按 SKILL.md 流程做：测色 → 重绘 → 出 2~3 套配色方案给我挑，
+   尺寸报长和宽，我确认后再写板
 ```
 
 三个前提：①仓库**装进 skills 目录并重启客户端**，否则 AI 不会自动用这些脚本；②嘉立创 EDA 专业版可用（`lceda-pro open` 能自动拉起可见窗口）；③网络能访问 GitHub。
 
-1. **先确认它已经装成 skill**：仓库必须被复制进客户端 skills 目录并重启客户端，`SKILL.md` 才会被识别；只克隆不装，第 2~5 条的流程没有任何 AI 会主动执行。**装完要按「装成 Skill」的验证三步走完，并在回复里向用户报告"已装好、已重启验证"**。
+1. **先确认它已经装成 skill**：仓库必须被复制进客户端 skills 目录并重启客户端，`SKILL.md` 才会被识别；只克隆不装，第 2~5 条的流程没有任何 AI 会主动执行。**装完要按「第一步」的验证清单走完，并在回复里向用户报告"已装好、已验证"**。
 2. **先完整读 `SKILL.md`**，特别是 §0 铁律、§0.5 快速开始、§2 七步流程、§4 失败模式、§7 提示词方法论，不要凭 README 就开始写板。
-3. **按"环境自检"四步走完再动手**：Python 依赖 → EDA 版本 → 可见会话 → 最小样例跑通。
+3. **按"第二步：环境检测与部署"走完再动手**：Python 依赖 → 嘉立创 EDA（缺就装）→ 可见会话 → 最小样例跑通。
 4. **每个阶段产物发用户确认**：配色方案（每套一张真彩图）、成品模拟 preview.png、写板后截图，用户说 OK 才进下一步。
 5. **验证靠数据不靠眼睛**：`probe_fills.py --json out/polys.json` 判据通过（层分布、数量、面积；合并填充按脚本说明只对数量层分布）、DRC 仅参考、双面层数对称。
 6. **色值永远从源图实测**（palette_probe），换图必须重测，禁止沿用上一张板的值。
@@ -252,4 +267,4 @@ git add -A; git commit -m "改了什么"; git push
 
 （国内网络需代理：`$env:HTTPS_PROXY="http://127.0.0.1:<代理端口>"`）
 
-同步到豆包运行目录：仓库内容复制到 `C:\Users\<用户名>\Doubao\skills\pcb-art-board\` 和 `...\.user_skills\pcb-art-board\`（见"安装成 Skill"）。
+同步到客户端 skills 目录：仓库内容复制到当前客户端的 skills 目录（各客户端路径见「第一步」目录表）。
